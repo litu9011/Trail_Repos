@@ -1,0 +1,70 @@
+# Azure DevOps QA CI pipeline for Trail_Repos.
+# Create a separate pipeline in Azure DevOps and select this file as its YAML path.
+trigger:
+  branches:
+    include:
+      - qa
+
+pr:
+  branches:
+    include:
+      - qa
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  pythonVersion: '3.11'
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '$(pythonVersion)'
+    displayName: 'Use Python $(pythonVersion)'
+
+  - script: |
+      python -m pip install --upgrade pip
+      if [ -f requirements.txt ]; then
+        python -m pip install -r requirements.txt
+      fi
+      python -m pip install pytest
+    displayName: 'Install Python dependencies'
+
+  - script: |
+      python - <<'PY'
+      from pathlib import Path
+      import sys
+
+      excluded = {'.git', '.venv', 'venv', '__pycache__'}
+      checked = 0
+      skipped = 0
+      errors = []
+      for path in Path('.').rglob('*.py'):
+          if any(part in excluded for part in path.parts):
+              continue
+          source = path.read_text(encoding='utf-8')
+          if '# COMMAND ----------' in source or any(line.startswith('# MAGIC') for line in source.splitlines()):
+              print(f'Skipping Databricks notebook source: {path}')
+              skipped += 1
+              continue
+          try:
+              compile(source, str(path), 'exec')
+              print(f'Python syntax OK: {path}')
+              checked += 1
+          except SyntaxError as exc:
+              errors.append(f'{path}:{exc.lineno}: {exc.msg}')
+      if errors:
+          print('\n'.join(errors), file=sys.stderr)
+          sys.exit(1)
+      print(f'Checked {checked} regular Python file(s); skipped {skipped} Databricks notebook source file(s).')
+      PY
+    displayName: 'Check Python syntax'
+
+  - script: |
+      if find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) \
+          -not -path './.git/*' -print -quit | grep -q .; then
+        python -m pytest -q
+      else
+        echo 'No pytest tests found; add tests to enable automated test execution.'
+      fi
+    displayName: 'Run unit tests (when present)'
